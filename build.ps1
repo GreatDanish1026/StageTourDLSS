@@ -1,6 +1,7 @@
 # Builds bin\version.dll (StageTourDLSS) with MSVC x64.
-# Usage: .\build.ps1 [-Install] [-Uninstall] [-Probe] [-GameDir <folder of StageTour.exe>]
+# Usage: .\build.ps1 [-Install] [-Uninstall] [-Package] [-Probe] [-GameDir <folder of StageTour.exe>]
 #   -Install    copies version.dll and nvngx_dlss.dll next to StageTour.exe (game closed).
+#   -Package    makes bin\release\StageTourDLSS-<version>.zip (the two DLLs, README, licences).
 #   -Uninstall  removes version.dll, nvngx_dlss.dll, the ini and the logs from the game folder.
 #   -Probe      builds the investigation probe (tools\probe) instead of the mod.
 # nvngx_dlss.dll (DLSS 310.9.16) comes from NVIDIA's Streamline 2.14.16 release (bin\x64), unzipped
@@ -8,6 +9,7 @@
 param(
     [switch]$Install,
     [switch]$Uninstall,
+    [switch]$Package,
     [switch]$Probe,
     [string]$GameDir = "E:\SteamLibrary\steamapps\common\STAGE TOUR"
 )
@@ -59,6 +61,12 @@ cmd /c $cmd
 if ($LASTEXITCODE) { throw "build failed" }
 Write-Host "Built $dll"
 
+$sl = "$root\third_party\streamline\bin\x64"
+if (-not (Test-Path "$sl\nvngx_dlss.dll")) { $sl = "E:\VisageDLSS\third_party\streamline\bin\x64" }
+if (($Install -or $Package) -and -not $Probe -and -not (Test-Path "$sl\nvngx_dlss.dll")) {
+    throw "nvngx_dlss.dll not found (unzip NVIDIA's Streamline 2.14.16 into third_party\streamline)"
+}
+
 if ($Install) {
     Assert-GameClosed
     $old = "$GameDir\version.dll"
@@ -68,11 +76,33 @@ if ($Install) {
     Copy-Item $dll $GameDir -Force
     Write-Host "Installed version.dll"
     if (-not $Probe) {
-        $sl = "$root\third_party\streamline\bin\x64"
-        if (-not (Test-Path "$sl\nvngx_dlss.dll")) { $sl = "E:\VisageDLSS\third_party\streamline\bin\x64" }
-        if (-not (Test-Path "$sl\nvngx_dlss.dll")) { throw "nvngx_dlss.dll not found (unzip NVIDIA's Streamline 2.14.16 into third_party\streamline)" }
         Copy-Item "$sl\nvngx_dlss.dll" $GameDir -Force
         Write-Host "Installed nvngx_dlss.dll"
         if (Test-Path "$GameDir\StageTourProbe.log") { Remove-Item -Force "$GameDir\StageTourProbe.log" }
     }
+}
+
+if ($Package -and -not $Probe) {
+    $version = [regex]::Match((Get-Content "$root\src\version.h" -Raw), 'STD_VERSION "([^"]+)"').Groups[1].Value
+    $name = "StageTourDLSS-$version"
+    $stage = "$root\bin\release\$name"
+    if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+    New-Item -ItemType Directory -Force "$stage\licenses" | Out-Null
+    # version.dll and nvngx_dlss.dll go next to StageTour.exe.
+    Copy-Item $dll, "$sl\nvngx_dlss.dll", "$root\README.md", "$root\LICENSE", "$root\THIRD_PARTY_NOTICES.txt" $stage
+    Copy-Item "$sl\..\..\licenses\nvngx_dlss.license.txt" "$stage\licenses\NVIDIA-DLSS-LICENSE.txt"
+    $zip = "$root\bin\release\$name.zip"
+    if (Test-Path $zip) { Remove-Item -Force $zip }
+    # Forward-slash entry names (Compress-Archive in PowerShell 5.1 writes backslashes, which
+    # unzip tools on other systems mishandle).
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        Get-ChildItem $stage -Recurse -File | ForEach-Object {
+            $entry = $_.FullName.Substring($stage.Length + 1).Replace('\', '/')
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $_.FullName, $entry,
+                [IO.Compression.CompressionLevel]::Optimal)
+        }
+    } finally { $archive.Dispose() }
+    Write-Host "Packaged $zip"
 }

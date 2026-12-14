@@ -21,8 +21,14 @@ If anything is missing, or NGX can't start, the game's own pass runs as before.
 
 ## Install
 
-Copy `version.dll`, `nvngx_dlss.dll` and (optionally) `StageTourDLSS.ini` next to `StageTour.exe`.
-An NVIDIA RTX GPU is needed. The ini is written with defaults on first start.
+Unzip the release into the game folder, so `version.dll` and `nvngx_dlss.dll` sit next to
+`StageTour.exe` (Steam: right-click Stage Tour > Manage > Browse local files). An NVIDIA RTX GPU is
+needed. `StageTourDLSS.ini` is written with defaults on first start, and `StageTourDLSS.log`
+shows what the mod did. ReShade is not needed; it can stay installed (`dxgi.dll`) alongside.
+
+To remove it, delete `version.dll`, `nvngx_dlss.dll`, `StageTourDLSS.ini` and `StageTourDLSS.log`.
+Tested with the Steam version v0.4+c004559 (Unity 6000.3.19f1); after a game update the mod checks
+that everything it needs is still there and stays off (the game runs as it ships) if not.
 
 ## Settings (`StageTourDLSS.ini`)
 
