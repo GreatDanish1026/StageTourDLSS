@@ -47,3 +47,6 @@ extern "C" void __stdcall RenderEvent(int eventId, void* data);
 std::string RenderStatus();
 // True once the render side gave up (no NGX, a fault): the game's own copy runs again.
 bool RenderFailed();
+// Set by the render side when the inputs don't fit together (a stale texture from the cache):
+// the main thread empties its texture cache and clears this.
+extern volatile long g_flushTextures;

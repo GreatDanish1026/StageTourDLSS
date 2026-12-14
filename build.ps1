@@ -44,8 +44,8 @@ if ($Probe) {
     $srcs = "`"$root\tools\probe\probe.cpp`" $minhook"
     $libs = "kernel32.lib user32.lib"
 } else {
-    $srcs = "`"$root\src\main.cpp`" `"$root\src\render.cpp`" `"$root\src\dlss11.cpp`" $minhook"
-    $libs = "kernel32.lib user32.lib advapi32.lib ole32.lib d3d11.lib `"$root\third_party\dlss\lib\nvsdk_ngx_s.lib`""
+    $srcs = "`"$root\src\main.cpp`" `"$root\src\render.cpp`" `"$root\src\dlss11.cpp`" `"$root\src\overlay.cpp`" $minhook"
+    $libs = "kernel32.lib user32.lib gdi32.lib advapi32.lib ole32.lib d3d11.lib `"$root\third_party\dlss\lib\nvsdk_ngx_s.lib`""
 }
 
 $cmd = @(

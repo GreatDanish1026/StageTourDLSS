@@ -24,6 +24,9 @@ namespace {
 template <class T> void SafeRelease(T*& p) { if (p) p->Release(); p = nullptr; }
 
 std::mutex g_mutex;
+}  // namespace
+volatile long g_flushTextures;
+namespace {
 std::string g_status = "waiting for the first frame";
 ID3D11Device* g_device = nullptr;
 bool g_failed = false;  // device-level failure: stop trying (the game's own copy runs instead)
@@ -214,6 +217,15 @@ bool Run(const DlssFrame& f, std::string& err)
         rd::Log("Inputs: color %ux%u fmt %d, depth %ux%u fmt %d, motion %ux%u fmt %d, output %ux%u fmt %d bind 0x%x",
                 cd.Width, cd.Height, cd.Format, dd.Width, dd.Height, dd.Format, md.Width, md.Height, md.Format, od.Width,
                 od.Height, od.Format, od.BindFlags);
+    }
+    // Frames around a toggle or mode change, or a texture the cache kept after Unity replaced it:
+    // inputs of different sizes, or an output that isn't a colour target. Skip and re-fetch.
+    if (cd.Width != dd.Width || cd.Height != dd.Height || cd.Width != md.Width || cd.Height != md.Height ||
+        od.Width < cd.Width || od.Height < cd.Height || DepthReadFormat(od.Format) != DXGI_FORMAT_UNKNOWN ||
+        DepthReadFormat(cd.Format) != DXGI_FORMAT_UNKNOWN) {
+        InterlockedExchange(&g_flushTextures, 1);
+        err = "inputs don't match (skipped a frame)";
+        return false;
     }
     const DXGI_FORMAT depthRead = DepthReadFormat(dd.Format);
     if (depthRead == DXGI_FORMAT_UNKNOWN) { err = "unexpected depth format " + std::to_string((int)dd.Format); return false; }

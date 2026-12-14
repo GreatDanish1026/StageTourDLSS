@@ -71,6 +71,31 @@ using rd::Log;
 
 Config g_cfg;
 
+void Overlay_Init(HWND game);
+void Overlay_Show(const wchar_t* text);
+
+// DLSS modes: output / render size, and the share of the output resolution rendered.
+static const struct { const wchar_t* name; const wchar_t* label; float ratio; int percent; } kModes[] = {
+    { L"DLAA", L"DLAA", 1.0f, 100 },
+    { L"Quality", L"Quality", 1.5f, 67 },
+    { L"Balanced", L"Balanced", 1.724f, 58 },
+    { L"Performance", L"Performance", 2.0f, 50 },
+    { L"UltraPerformance", L"Ultra Performance", 3.0f, 33 },
+};
+static int g_mode = 1;
+static int g_toggleKey = VK_F6, g_modeKey = VK_F7;
+static wchar_t g_ini[MAX_PATH];
+
+static int KeyFromName(const wchar_t* s, int fallback)
+{
+    if ((s[0] == L'F' || s[0] == L'f') && s[1]) {
+        const int n = _wtoi(s + 1);
+        if (n >= 1 && n <= 24) return VK_F1 + n - 1;
+    }
+    if (!_wcsicmp(s, L"None")) return 0;
+    return fallback;
+}
+
 static const char kDefaultIni[] =
     "; StageTourDLSS settings. Restart the game after changing them.\r\n"
     "[DLSS]\r\n"
@@ -81,9 +106,14 @@ static const char kDefaultIni[] =
     "; DLSS model: Auto (K for DLAA to Balanced, M for Performance, L for Ultra Performance), J, K, L or M\r\n"
     "Preset=Auto\r\n"
     "\r\n"
+    "[Keys]\r\n"
+    "; F1-F12 or None. Toggle = DLSS on/off, Mode = cycle DLAA / Quality / Balanced / Performance / Ultra Performance\r\n"
+    "Toggle=F6\r\n"
+    "Mode=F7\r\n"
+    "\r\n"
     "[Debug]\r\n"
-    "; F6 = DLSS on/off (the game's copy), F7 = cycle jitter signs, F8 = cycle motion vector signs\r\n"
-    "Keys=1\r\n"
+    "; 1: F8 = cycle jitter signs, F9 = cycle motion vector signs (for testing)\r\n"
+    "Keys=0\r\n"
     "JitterSignX=-1\r\n"
     "JitterSignY=-1\r\n"
     "MotionSignX=-1\r\n"
@@ -91,8 +121,8 @@ static const char kDefaultIni[] =
 
 static void LoadConfig()
 {
-    wchar_t ini[MAX_PATH];
-    swprintf_s(ini, L"%s\\StageTourDLSS.ini", g_dir);
+    wchar_t* ini = g_ini;
+    swprintf_s(g_ini, L"%s\\StageTourDLSS.ini", g_dir);
     if (GetFileAttributesW(ini) == INVALID_FILE_ATTRIBUTES) {
         if (HANDLE h = CreateFileW(ini, GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr); h != INVALID_HANDLE_VALUE) {
             DWORD w;
@@ -103,15 +133,17 @@ static void LoadConfig()
     wchar_t buf[64];
     g_cfg.enabled = GetPrivateProfileIntW(L"DLSS", L"Enabled", 1, ini) != 0;
     GetPrivateProfileStringW(L"DLSS", L"Mode", L"Quality", buf, 64, ini);
-    struct { const wchar_t* name; float ratio; } modes[] = {
-        { L"DLAA", 1.0f }, { L"Quality", 1.5f }, { L"Balanced", 1.724f }, { L"Performance", 2.0f },
-        { L"UltraPerformance", 3.0f } };
-    g_cfg.scaleRatio = 1.5f;
-    for (auto& m : modes) if (!_wcsicmp(buf, m.name)) g_cfg.scaleRatio = m.ratio;
+    g_mode = 1;
+    for (int i = 0; i < (int)(sizeof(kModes) / sizeof(kModes[0])); ++i) if (!_wcsicmp(buf, kModes[i].name)) g_mode = i;
+    g_cfg.scaleRatio = kModes[g_mode].ratio;
+    GetPrivateProfileStringW(L"Keys", L"Toggle", L"F6", buf, 64, ini);
+    g_toggleKey = KeyFromName(buf, VK_F6);
+    GetPrivateProfileStringW(L"Keys", L"Mode", L"F7", buf, 64, ini);
+    g_modeKey = KeyFromName(buf, VK_F7);
     GetPrivateProfileStringW(L"DLSS", L"Preset", L"Auto", buf, 64, ini);
     g_cfg.preset = -1;
     if (buf[0] && !buf[1] && towupper(buf[0]) >= L'A' && towupper(buf[0]) <= L'O') g_cfg.preset = towupper(buf[0]) - L'A' + 1;
-    g_cfg.debugKeys = GetPrivateProfileIntW(L"Debug", L"Keys", 1, ini) != 0;
+    g_cfg.debugKeys = GetPrivateProfileIntW(L"Debug", L"Keys", 0, ini) != 0;
     // GetPrivateProfileInt returns 0 for negative values: read the text.
     auto sign = [&](const wchar_t* key) {
         wchar_t v[16];
@@ -396,7 +428,7 @@ static void ExecuteDetour(Il2CppObject* passData, Il2CppObject* ctx, const Metho
         g_origExecute(passData, ctx, mi);
         return;
     }
-    if (g_frameNo % 300 == 0) FlushCache();
+    if (g_frameNo % 300 == 0 || InterlockedExchange(&g_flushTextures, 0)) FlushCache();
     ReleaseRetired();
     char* pd = (char*)passData;
     DlssFrame& f = g_frames[g_issued % 16];
@@ -428,7 +460,7 @@ static void ExecuteDetour(Il2CppObject* passData, Il2CppObject* ctx, const Metho
 // ---------------------------------------------------------------------------------------------
 // Switching the feature on (main thread)
 // ---------------------------------------------------------------------------------------------
-static bool Activate()
+static bool Activate(bool enable = true)
 {
     void* args[1] = { il2cpp_type_get_object(il2cpp_class_get_type(R.feature)) };
     Il2CppObject* exc = nullptr;
@@ -443,21 +475,22 @@ static bool Activate()
             *(bool*)((char*)s + R.offOptimal) = false;
         }
         *(bool*)((char*)o + R.offUpdatedSettings) = true;
-        bool on = true;
+        bool on = enable;
         void* a[1] = { &on };
         exc = nullptr;
         il2cpp_runtime_invoke(R.setActive, o, a, &exc);
         if (LogException("SetActive", exc)) return false;
     }
-    Log("DLSS feature switched on (%u object(s)), scale ratio %.3f", n, g_cfg.scaleRatio);
+    Log("DLSS feature switched %s (%u object(s)), scale ratio %.3f", enable ? "on" : "off", n, g_cfg.scaleRatio);
     return true;
 }
 
 // The game sets URP's render scale from its own setting when a scene loads, which undoes the
 // feature's. Put ours back whenever it differs (checked twice a second, main thread).
-static void EnforceRenderScale()
+static float g_gameScale = 1.0f;  // the render scale the game itself sets (restored when DLSS is off)
+
+static void EnforceRenderScale(float want)
 {
-    const float want = 1.0f / g_cfg.scaleRatio;
     // The pipeline asset lives for the whole session: found once (FindObjectsOfTypeAll scans
     // every object, too slow to run twice a second).
     static Il2CppObject* assets[4];
@@ -475,7 +508,8 @@ static void EnforceRenderScale()
         float* p = (float*)((char*)assets[i] + R.offRenderScale);
         if (fabsf(*p - want) < 0.001f) continue;
         static int logged;
-        if (logged++ < 20) Log("Render scale was %.3f (set by the game); back to %.3f", *p, want);
+        if (logged++ < 20) Log("Render scale was %.3f; set to %.3f", *p, want);
+        if (!g_bypass && fabsf(*p - 1.0f / g_cfg.scaleRatio) > 0.001f) g_gameScale = *p;  // the game's own value
         *p = want;
     }
 }
@@ -499,7 +533,17 @@ static bool InstallPassHooks()
 static DWORD g_mainTid;
 static ULONGLONG g_readyAt, g_nextTry, g_nextStatus;
 static int g_stage;  // 0 waiting, 1 resolved, 2 running, -1 gave up
-static bool g_keys[3];
+static bool g_keys[4];
+
+static void ShowState()
+{
+    wchar_t text[128];
+    if (g_bypass)
+        swprintf_s(text, L"DLSS: Off   (%s when on)", kModes[g_mode].label);
+    else
+        swprintf_s(text, L"DLSS: On   %s (%d%%)", kModes[g_mode].label, kModes[g_mode].percent);
+    Overlay_Show(text);
+}
 
 static bool Pressed(int vk, bool& prev)
 {
@@ -528,40 +572,58 @@ static void OnMainThread()
         if (!InstallPassHooks()) { g_stage = -1; return; }
         g_active = true;
         g_stage = 2;
+        ShowState();
         g_nextStatus = now + 10000;
         return;
     }
     static ULONGLONG nextScale;
     if (now >= nextScale) {
         nextScale = now + 500;
-        if (!g_bypass) EnforceRenderScale();
+        if (!g_bypass) EnforceRenderScale(1.0f / g_cfg.scaleRatio);
     }
     if (now >= g_nextStatus) {
         g_nextStatus = now + 30000;
-        Log("Status: %s (%d passes, %d DLSS frames queued)", g_bypass ? "bypassed (F6)" : RenderStatus().c_str(),
+        Log("Status: %s (%d passes, %d DLSS frames queued)", g_bypass ? "off (toggle key)" : RenderStatus().c_str(),
             g_executed, g_issued);
     }
-    if (!g_cfg.debugKeys) return;
-    if (Pressed(VK_F6, g_keys[0])) {
+    if (g_toggleKey && Pressed(g_toggleKey, g_keys[0])) {
         g_bypass = !g_bypass;
         g_resetNext = true;
-        Log("F6: DLSS %s", g_bypass ? "off (game copy, no jitter)" : "on");
+        Activate(!g_bypass);
+        EnforceRenderScale(g_bypass ? g_gameScale : 1.0f / g_cfg.scaleRatio);
+        FlushCache();  // Unity reallocates its render textures at the new size
+        Log("Toggle: DLSS %s", g_bypass ? "off (the game as it ships)" : "on");
+        ShowState();
     }
-    if (Pressed(VK_F7, g_keys[1])) {
+    if (g_modeKey && Pressed(g_modeKey, g_keys[3])) {
+        g_mode = (g_mode + 1) % (int)(sizeof(kModes) / sizeof(kModes[0]));
+        g_cfg.scaleRatio = kModes[g_mode].ratio;
+        WritePrivateProfileStringW(L"DLSS", L"Mode", kModes[g_mode].name, g_ini);
+        if (!g_bypass) {
+            g_resetNext = true;
+            Activate(true);
+            EnforceRenderScale(1.0f / g_cfg.scaleRatio);
+            FlushCache();
+        }
+        Log("Mode: %ls (scale ratio %.3f)%s", kModes[g_mode].name, g_cfg.scaleRatio, g_bypass ? ", DLSS is off" : "");
+        ShowState();
+    }
+    if (!g_cfg.debugKeys) return;
+    if (Pressed(VK_F8, g_keys[1])) {
         static int i = 0;
         i = (i + 1) & 3;
         g_cfg.jitterSignX = (i & 1) ? 1.0f : -1.0f;
         g_cfg.jitterSignY = (i & 2) ? 1.0f : -1.0f;
         g_resetNext = true;
-        Log("F7: jitter signs X %+.0f Y %+.0f", g_cfg.jitterSignX, g_cfg.jitterSignY);
+        Log("F8: jitter signs X %+.0f Y %+.0f", g_cfg.jitterSignX, g_cfg.jitterSignY);
     }
-    if (Pressed(VK_F8, g_keys[2])) {
+    if (Pressed(VK_F9, g_keys[2])) {
         static int i = 0;
         i = (i + 1) & 3;
         g_cfg.motionSignX = (i & 1) ? 1.0f : -1.0f;
         g_cfg.motionSignY = (i & 2) ? 1.0f : -1.0f;
         g_resetNext = true;
-        Log("F8: motion signs X %+.0f Y %+.0f", g_cfg.motionSignX, g_cfg.motionSignY);
+        Log("F9: motion signs X %+.0f Y %+.0f", g_cfg.motionSignX, g_cfg.motionSignY);
     }
 }
 
@@ -596,7 +658,8 @@ static BOOL CALLBACK FindUnityWindow(HWND w, LPARAM out)
     wchar_t cls[64];
     GetClassNameW(w, cls, 64);
     if (wcscmp(cls, L"UnityWndClass")) return TRUE;
-    *(DWORD*)out = tid;
+    ((DWORD*)out)[0] = tid;
+    *(HWND*)((char*)out + 8) = w;
     return FALSE;
 }
 
@@ -614,9 +677,11 @@ static DWORD WINAPI Worker(LPVOID)
     for (int i = 0; i < 600 && !(g_ga = GetModuleHandleW(L"GameAssembly.dll")); ++i) Sleep(100);
     if (!g_ga) { Log("GameAssembly.dll never loaded."); return 0; }
     if (!LoadApi()) return 0;
-    DWORD tid = 0;
-    for (int i = 0; i < 1200 && !tid; ++i) { EnumWindows(FindUnityWindow, (LPARAM)&tid); if (!tid) Sleep(100); }
+    struct { DWORD tid; DWORD pad; HWND wnd; } found = {};
+    for (int i = 0; i < 1200 && !found.tid; ++i) { EnumWindows(FindUnityWindow, (LPARAM)&found); if (!found.tid) Sleep(100); }
+    const DWORD tid = found.tid;
     if (!tid) { Log("Unity window never appeared."); return 0; }
+    Overlay_Init(found.wnd);
     for (int i = 0; i < 1200 && !il2cpp_domain_get(); ++i) Sleep(100);
     if (MH_Initialize() != MH_OK) { Log("MinHook init failed."); return 0; }
     void* peek = (void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "PeekMessageW");

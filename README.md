@@ -31,7 +31,13 @@ An NVIDIA RTX GPU is needed. The ini is written with defaults on first start.
 | `Enabled` | 1 = DLSS, 0 = the game as it ships |
 | `Mode` | `DLAA`, `Quality` (default), `Balanced`, `Performance`, `UltraPerformance` |
 | `Preset` | `Auto` (K for DLAA to Balanced, M for Performance, L for Ultra Performance), `J`, `K`, `L`, `M` |
-| `[Debug] Keys` | 1: F6 = DLSS on/off, F7 = cycle jitter signs, F8 = cycle motion vector signs |
+| `[Keys] Toggle` | `F6` (default): DLSS on/off. Off = the game as it ships (its own render scale back) |
+| `[Keys] Mode` | `F7` (default): cycle DLAA, Quality, Balanced, Performance, Ultra Performance; applied live and saved as `Mode` |
+| `[Debug] Keys` | 1: F8 = cycle jitter signs, F9 = cycle motion vector signs (testing only) |
+
+Keys accept `F1`-`F12` or `None`. Each key press shows a short message near the top of the game
+window ("DLSS: On   Quality (67%)"); it is a separate click-through window, so it shows in
+borderless and windowed mode but not over exclusive fullscreen.
 
 The game's own Anti-Aliasing and Render Scale settings are overridden while DLSS is on.
 
